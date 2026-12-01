@@ -15,8 +15,9 @@ class WebScraper {
     };
   }
 
-  buildAlgoliaParams(url) {
+  buildAlgoliaParams(url, options = {}) {
     try {
+      const { hitsPerPage = 0, page = 0, minDiscount = null } = options;
       const parsed = new URL(url);
       const pathname = parsed.pathname;
       const searchParams = parsed.searchParams;
@@ -51,20 +52,26 @@ class WebScraper {
         }
       }
 
-      // 5. 处理折扣率 discounted_percent=50%3A 或 50:
+      // 5. 处理折扣率 discounted_percent=50%3A 或显式下限 minDiscount
       const discountParam = searchParams.get('discounted_percent');
       if (discountParam) {
         const discMatch = discountParam.match(/(\d+)/);
         if (discMatch) {
-          filters.push(`discounted_percent>=${discMatch[1]}`);
+          const bound = minDiscount != null ? Math.max(Number(discMatch[1]), Number(minDiscount)) : Number(discMatch[1]);
+          filters.push(`discounted_percent>=${bound}`);
         }
+      } else if (minDiscount != null) {
+        filters.push(`discounted_percent>=${Number(minDiscount)}`);
       }
 
       const params = new URLSearchParams({
-        hitsPerPage: '0',
+        hitsPerPage: String(hitsPerPage),
         analytics: 'false',
         clickAnalytics: 'false'
       });
+      if (page > 0) {
+        params.set('page', String(page));
+      }
 
       if (query) {
         params.set('query', query);
@@ -83,12 +90,7 @@ class WebScraper {
     }
   }
 
-  async scrapeWithAlgolia(url) {
-    const params = this.buildAlgoliaParams(url);
-    if (!params) {
-      throw new Error(`Cannot construct Algolia query for ${url}`);
-    }
-
+  async queryAlgolia(params) {
     const endpoint = `https://${this.algolia.appId.toLowerCase()}-dsn.algolia.net/1/indexes/*/queries`;
     const response = await axios.post(
       endpoint,
@@ -96,7 +98,7 @@ class WebScraper {
         requests: [
           {
             indexName: this.algolia.indexName,
-            params: params
+            params
           }
         ]
       },
@@ -106,17 +108,181 @@ class WebScraper {
           'X-Algolia-API-Key': this.algolia.apiKey,
           'Content-Type': 'application/json'
         },
-        timeout: 10000
+        timeout: 15000
       }
     );
+    return response.data?.results?.[0];
+  }
 
-    const result = response.data?.results?.[0];
+  async scrapeWithAlgolia(url) {
+    const params = this.buildAlgoliaParams(url);
+    if (!params) {
+      throw new Error(`Cannot construct Algolia query for ${url}`);
+    }
+
+    const result = await this.queryAlgolia(params);
     if (result && typeof result.nbHits === 'number') {
       logger.info(`[Algolia] Found product count for ${url}: ${result.nbHits}`);
       return result.nbHits;
     }
 
     throw new Error('Algolia did not return a valid nbHits count');
+  }
+
+  async scrapeDiscountProducts(urlInfo, minDiscount = 60, maxRetries = 3, retryDelay = 5000) {
+    const { url, name } = urlInfo;
+    let lastError;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        const firstParams = this.buildAlgoliaParams(url, { hitsPerPage: 1000, page: 0, minDiscount });
+        if (!firstParams) {
+          throw new Error(`Cannot construct Algolia query for ${url}`);
+        }
+        const firstRes = await this.queryAlgolia(firstParams);
+        if (!firstRes || !Array.isArray(firstRes.hits)) {
+          throw new Error('Algolia did not return valid hits');
+        }
+
+        const hits = [...firstRes.hits];
+        const nbPages = Number(firstRes.nbPages || 1);
+        for (let page = 1; page < nbPages; page++) {
+          const nextParams = this.buildAlgoliaParams(url, { hitsPerPage: 1000, page, minDiscount });
+          const nextRes = await this.queryAlgolia(nextParams);
+          if (nextRes && Array.isArray(nextRes.hits)) {
+            hits.push(...nextRes.hits);
+          }
+        }
+
+        const byId = new Map();
+        for (const hit of hits) {
+          const product = WebScraper.extractDiscountProduct(hit, name, minDiscount);
+          if (product && !byId.has(product.id)) {
+            byId.set(product.id, product);
+          }
+        }
+        return Array.from(byId.values());
+      } catch (error) {
+        lastError = error;
+        logger.warn(`Algolia discount scrape failed for ${url} (attempt ${attempt}/${maxRetries}): ${error.message}`);
+        if (attempt < maxRetries) {
+          await this.sleep(retryDelay);
+        }
+      }
+    }
+
+    throw lastError;
+  }
+
+  static _toNumberList(value) {
+    if (Array.isArray(value)) {
+      return value.map(Number).filter(n => Number.isFinite(n));
+    }
+    const num = Number(value);
+    return Number.isFinite(num) ? [num] : [];
+  }
+
+  static _formatCents(cents) {
+    const dollars = Number(cents) / 100;
+    return Number.isInteger(dollars) ? dollars : Number(dollars.toFixed(2));
+  }
+
+  static _normalizeGenderType(hit) {
+    const rawGender = hit?.attributes?.gender;
+    const list = Array.isArray(rawGender) ? rawGender : (rawGender ? [rawGender] : []);
+    const lower = list.map(g => String(g).trim().toLowerCase()).filter(Boolean);
+    if (lower.some(g => g === 'unisex')) return 'unisex';
+    if (lower.some(g => /kid|youth|boy|girl|junior|toddler|infant/.test(g))) return 'kids';
+    const hasMen = lower.some(g => g === 'men' || g === 'mens' || g === "men's");
+    const hasWomen = lower.some(g => g === 'women' || g === 'womens' || g === "women's");
+    if (hasMen && hasWomen) return 'unisex';
+    if (hasMen) return 'men';
+    if (hasWomen) return 'women';
+    return 'unisex';
+  }
+
+  static extractDiscountProduct(hit, monitorName = '', minDiscount = 60) {
+    if (!hit || typeof hit !== 'object') return null;
+    const slug = String(hit.slug || '').trim().replace(/^\/+/, '');
+    const title = String(hit.name || '').trim();
+    if (!slug || !title) return null;
+
+    const origCentsList = WebScraper._toNumberList(hit.original_price?.CAD?.centAmount);
+    const origCents = origCentsList.length > 0 ? origCentsList[0] : null;
+
+    let bestDiscountPct = null;
+    let bestPriceCents = null;
+    let bestImageUrl = String(hit.image_url || '').trim();
+    let bestColor = '';
+
+    const thumbnails = Array.isArray(hit.thumbnails) ? hit.thumbnails : [];
+    const eligibleThumbs = [];
+    for (const thumb of thumbnails) {
+      if (!thumb || typeof thumb !== 'object') continue;
+      const tDiscs = WebScraper._toNumberList(thumb.discounted_percent);
+      const tCents = WebScraper._toNumberList(thumb.price?.CAD?.centAmount);
+      const tMaxDisc = tDiscs.length > 0 ? Math.max(...tDiscs) : null;
+      const tMinCents = tCents.length > 0 ? Math.min(...tCents) : null;
+      if (tMaxDisc != null && tMaxDisc >= minDiscount && tMinCents != null && tMinCents > 0) {
+        eligibleThumbs.push({
+          disc: tMaxDisc,
+          cents: tMinCents,
+          imageUrl: String(thumb.image_url || '').trim(),
+          color: String(thumb.color_name || '').trim()
+        });
+      }
+    }
+
+    if (eligibleThumbs.length > 0) {
+      eligibleThumbs.sort((a, b) => (a.cents - b.cents) || (b.disc - a.disc));
+      const picked = eligibleThumbs[0];
+      bestDiscountPct = picked.disc;
+      bestPriceCents = picked.cents;
+      if (picked.imageUrl) bestImageUrl = picked.imageUrl;
+      bestColor = picked.color;
+    } else if (thumbnails.length === 0) {
+      const discs = WebScraper._toNumberList(hit.discounted_percent);
+      const cents = WebScraper._toNumberList(hit.price?.CAD?.centAmount);
+      const maxDisc = discs.length > 0 ? Math.max(...discs) : null;
+      const minCents = cents.length > 0 ? Math.min(...cents) : null;
+      if (maxDisc != null && maxDisc >= minDiscount && minCents != null && minCents > 0) {
+        bestDiscountPct = maxDisc;
+        bestPriceCents = minCents;
+      }
+    }
+
+    if (bestDiscountPct == null || bestPriceCents == null || bestDiscountPct < minDiscount) {
+      return null;
+    }
+
+    const discountedPrice = WebScraper._formatCents(bestPriceCents);
+    const originalPrice = origCents && origCents > bestPriceCents
+      ? WebScraper._formatCents(origCents)
+      : Number((discountedPrice / (1 - bestDiscountPct / 100)).toFixed(2));
+
+    const brandFallback = String(monitorName || '').replace(/\s+Products$/i, '').trim() || 'Unknown';
+    const brand = String(hit.attributes?.brand_name || '').trim() || brandFallback;
+    const rawSizes = Array.isArray(hit.attributes?.size_1) ? hit.attributes.size_1 : [];
+    const sizes = Array.from(new Set(rawSizes.map(s => String(s).trim()).filter(Boolean)));
+    const displayName = bestColor && !title.toLowerCase().includes(bestColor.toLowerCase())
+      ? `${title} - ${bestColor}`
+      : title;
+
+    return {
+      id: String(hit.objectID || slug),
+      brand,
+      monitor_name: monitorName || brandFallback,
+      name: displayName,
+      type: WebScraper._normalizeGenderType(hit),
+      original_price: originalPrice,
+      discounted_price: discountedPrice,
+      currency: 'CAD',
+      discount_pct: bestDiscountPct,
+      discount: `${bestDiscountPct}% off`,
+      sizes,
+      url: `https://www.thelasthunt.com/p/${slug}`,
+      image_url: bestImageUrl
+    };
   }
 
   async scrapeProductCount(urlInfo, maxRetries = 3, retryDelay = 5000) {

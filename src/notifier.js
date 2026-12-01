@@ -69,6 +69,77 @@ class FeishuNotifier {
     });
   }
 
+  _diffColor(desc, diff = null) {
+    const text = String(desc || '').trim();
+    if (text.startsWith('+') || (diff != null && diff > 0) || text.includes('上新')) {
+      return 'green';
+    }
+    if (text.startsWith('-') || (diff != null && diff < 0)) {
+      return 'red';
+    }
+    if (text === '0') {
+      return 'grey';
+    }
+    return 'green';
+  }
+
+  _formatCountLine(prevCount, currCount, desc) {
+    const diff = prevCount != null ? currCount - prevCount : null;
+    const color = this._diffColor(desc, diff);
+    if (prevCount != null) {
+      return `${prevCount} -> ${currCount} <font color='${color}'>(${desc})</font>`;
+    }
+    return `${currCount}（<font color='${color}'>${desc}</font>）`;
+  }
+
+  formatDiscount60Card(summaryData) {
+    const {
+      timestamp,
+      brands = [],
+      prevTotal = null,
+      totalCount = 0,
+      totalDesc = '0',
+      viewUrl = 'https://discount.19930216.xyz/?source=tlh60#products'
+    } = summaryData;
+
+    const markdownLines = [`**时间**：${timestamp}`];
+    for (const brand of brands) {
+      markdownLines.push(
+        `**${brand.name}**：${this._formatCountLine(brand.prevCount, brand.count, brand.desc)}`
+      );
+    }
+    markdownLines.push(`**总计**：${this._formatCountLine(prevTotal, totalCount, totalDesc)}`);
+
+    return this.buildCardMessage({
+      title: 'TLH 60%+ 产品数量变化通知',
+      template: 'indigo',
+      tagText: 'TLH 60%+',
+      tagColor: 'indigo',
+      markdownLines,
+      url: viewUrl
+    });
+  }
+
+  async sendDiscount60Notification(summaryData) {
+    try {
+      const payload = this.formatDiscount60Card(summaryData);
+      const response = await axios.post(this.webhookUrl, payload, {
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 10000
+      });
+      const resData = response.data || {};
+      if (resData.code === 0 || resData.StatusCode === 0) {
+        logger.info('TLH 60%+ Feishu notification sent successfully');
+        return true;
+      }
+      logger.error(`Failed to send TLH 60%+ Feishu notification: ${resData.msg || resData.StatusMessage || JSON.stringify(resData)}`);
+      return false;
+    } catch (error) {
+      logger.error(`Error sending TLH 60%+ Feishu notification: ${error.message}`);
+      return false;
+    }
+  }
+
   formatErrorCard(url, error) {
     const errTime = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
     return this.buildCardMessage({

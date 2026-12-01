@@ -1,6 +1,7 @@
 const WebScraper = require('./scraper');
 const DataStorage = require('./storage');
 const FeishuNotifier = require('./notifier');
+const { Discount60Monitor } = require('./discount60');
 const logger = require('./logger');
 
 class MonitorManager {
@@ -9,6 +10,10 @@ class MonitorManager {
     this.scraper = new WebScraper(config);
     this.storage = new DataStorage(config.data_directory);
     this.notifier = new FeishuNotifier(process.env.FEISHU_WEBHOOK || config.feishu_webhook);
+    this.discount60Monitor = new Discount60Monitor(config, {
+      scraper: this.scraper,
+      notifier: this.notifier
+    });
     this.isMonitoring = false;
     this.monitoringTasks = new Map();
   }
@@ -161,6 +166,19 @@ class MonitorManager {
   async manualRefresh() {
     logger.info('Executing manual refresh');
     return await this.monitorAllUrls();
+  }
+
+  async monitorDiscount60() {
+    try {
+      logger.info('Starting TLH 60%+ discount summary check');
+      return await this.discount60Monitor.runCheck();
+    } catch (error) {
+      logger.error(`TLH 60%+ discount check failed: ${error.message}`);
+      return {
+        success: false,
+        error: error.message
+      };
+    }
   }
 
   async testNotification() {

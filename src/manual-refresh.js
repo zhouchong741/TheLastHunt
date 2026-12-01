@@ -16,6 +16,7 @@ async function manualRefresh() {
 
     // 执行手动刷新
     const results = await monitorManager.manualRefresh();
+    const d60Result = await monitorManager.monitorDiscount60();
 
     // 显示结果
     console.log('\n' + '='.repeat(60));
@@ -49,6 +50,27 @@ async function manualRefresh() {
     console.log(`Failed: ${totalCount - successCount}`);
     console.log(`Changed: ${changedCount}`);
     console.log('='.repeat(60));
+
+    console.log('\n' + '-'.repeat(60));
+    console.log('🏷️ TLH 60%+ DISCOUNT SUMMARY');
+    console.log('-'.repeat(60));
+    if (d60Result && d60Result.success) {
+      if (d60Result.skipped) {
+        console.log('TLH 60%+: skipped (no eligible brand monitors)');
+      } else {
+        for (const brand of d60Result.brands || []) {
+          const prevStr = brand.prevCount != null ? `${brand.prevCount} -> ` : '';
+          console.log(`${brand.name}: ${prevStr}${brand.count} (${brand.desc})`);
+        }
+        const prevTotalStr = d60Result.prevTotal != null ? `${d60Result.prevTotal} -> ` : '';
+        console.log(`Total 60%+: ${prevTotalStr}${d60Result.totalCount} (${d60Result.totalDesc})`);
+        console.log(`TLH 60%+ Link: ${d60Result.viewUrl}`);
+        console.log(`TLH 60%+ Changed: ${d60Result.changed ? 'Yes' : 'No'} (Duration: ${d60Result.duration}ms)`);
+      }
+    } else {
+      console.log(`TLH 60%+ Error: ${d60Result ? d60Result.error : 'Unknown error'}`);
+    }
+    console.log('-'.repeat(60));
 
     logger.info(`Manual refresh completed: ${successCount}/${totalCount} URLs refreshed successfully`);
 
