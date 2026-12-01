@@ -237,7 +237,7 @@ test('Discount60Monitor 首次运行写入基线并推送，无变化跳过，�
     assert.match(md, /\*\*总计\*\*：2 -> 3 <font color='green'>\(\+1\)<\/font>/);
     assert.equal(
       card.body.elements[2].behaviors[0].default_url,
-      'https://discount.19930216.xyz/?source=tlh60#products'
+      'https://discount.dreamforme.cloud/?source=tlh60#products'
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

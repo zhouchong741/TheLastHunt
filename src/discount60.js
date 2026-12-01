@@ -4,7 +4,7 @@ const logger = require('./logger');
 
 const DEFAULT_MIN_DISCOUNT = 60;
 const DEFAULT_OUTPUT_FILE = path.join(__dirname, '..', 'tlh_60off.json');
-const DEFAULT_VIEW_URL = 'https://discount.19930216.xyz/?source=tlh60#products';
+const DEFAULT_VIEW_URL = 'https://discount.dreamforme.cloud/?source=tlh60#products';
 
 function getBeijingTimestamp(slash = false) {
   const formatted = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).replace('T', ' ');

@@ -99,7 +99,7 @@ class FeishuNotifier {
       prevTotal = null,
       totalCount = 0,
       totalDesc = '0',
-      viewUrl = 'https://discount.19930216.xyz/?source=tlh60#products'
+      viewUrl = 'https://discount.dreamforme.cloud/?source=tlh60#products'
     } = summaryData;
 
     const markdownLines = [`**时间**：${timestamp}`];
